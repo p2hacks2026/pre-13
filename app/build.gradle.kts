@@ -64,24 +64,25 @@ android {
     flavorDimensions += "pyVersion"
     defaultConfig {
         ndk {
-//            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
             abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += listOf("armeabi-v7a", "x86")
         }
     }
     productFlavors {
-        create("py313") { dimension = "pyVersion" }
+        create("py310") { dimension = "pyVersion" }
     }
 }
 
 chaquopy {
     defaultConfig {
-        version = "3.13"
+        version = "3.10"
         buildPython("src/main/.venv/Scripts/python.exe")
         pip {
             install("numpy")
+            install("opencv-python-headless")
         }
     }
     productFlavors {
-        getByName("py313") { version = "3.13" }
+        getByName("py310") { version = "3.10" }
     }
 }
