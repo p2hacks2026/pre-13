@@ -21,7 +21,8 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.MyApplication">
+        android:theme="@style/Theme.MyApplication"
+        android:name="com.chaquo.python.android.PyApplication"> <!-- chaquopy を利用するための記述 -->
         <activity
             android:name=".MainActivity"
             android:exported="true"

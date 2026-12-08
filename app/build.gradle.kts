@@ -1,6 +1,9 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+
+    // chaquopy を利用するための記述
+    id("com.chaquo.python")
 }
 
 android {
@@ -53,4 +56,32 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
+}
+
+
+// chaquopy を利用するための記述
+android {
+    flavorDimensions += "pyVersion"
+    defaultConfig {
+        ndk {
+//            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+    }
+    productFlavors {
+        create("py313") { dimension = "pyVersion" }
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.13"
+        buildPython("src/main/.venv/Scripts/python.exe")
+        pip {
+            install("numpy")
+        }
+    }
+    productFlavors {
+        getByName("py313") { version = "3.13" }
+    }
 }

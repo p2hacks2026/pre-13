@@ -4,6 +4,8 @@ import android.Manifest
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -16,6 +18,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+
+// for chaquopy
+import com.chaquo.python.Python
+import com.chaquo.python.PyObject
 
 enum class AppScreen {
     Splash,
@@ -77,6 +83,9 @@ fun SplashScreenView() {
 fun MainScreenView(onOpenSettings: () -> Unit) {
     var statusText by remember { mutableStateOf("未確認") }
     var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
+
+    var sampleToggle = false
+    var sampleToggleTxt = ""
 
     // 写真選択ランチャー（権限なしでも使えるシステムフォトピッカー）
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -149,6 +158,20 @@ fun MainScreenView(onOpenSettings: () -> Unit) {
         }
 
         Text("状態: $statusText", style = MaterialTheme.typography.bodyMedium)
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        Column() {
+            Button( {
+                val py: Python = Python.getInstance()
+                val module: PyObject = py.getModule("test")
+                statusText = module.callAttr("PyHello").toString()
+            }, modifier = Modifier.fillMaxWidth() ) {
+                Text("Python を動かす魔法のボタン")
+            }
+            Text(statusText)
+        }
+
     }
 }
 
@@ -191,5 +214,27 @@ fun SettingsScreenView(onBack: () -> Unit) {
         ) {
             Text("メイン画面に戻る")
         }
+    }
+}
+
+
+// 以下は参考にしたサイトの動作テストの項にあったJavaのコードをIDEの機能でKotlinに変換したもの
+// https://zenn.dev/hajime9109/articles/f8703bc4c98258
+private class GetPythonText : View.OnClickListener {
+    override fun onClick(view: View?) {
+        val py: Python = Python.getInstance()
+        val module: PyObject = py.getModule("test")
+        val pyText = module.callAttr("PyHello").toString()
+        Log.d("python", pyText)
+
+        //クラスはPyObjectで受け取る
+/*        val pyclass: PyObject = module.callAttr("SampleClass")
+        var pyVal = pyclass.callAttr("get_val").toInt()
+        Log.d("python", pyVal.toString())*/
+
+        //setメソッドでメンバ書き換え
+/*        pyclass.callAttr("set_val", 100)
+        pyVal = pyclass.callAttr("get_val").toInt()
+        Log.d("python", pyVal.toString())*/
     }
 }
