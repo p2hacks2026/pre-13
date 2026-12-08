@@ -4,8 +4,6 @@ import android.Manifest
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.util.Log
-import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -17,11 +15,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.chaquo.python.PyException
 import kotlinx.coroutines.delay
 
 // for chaquopy
 import com.chaquo.python.Python
-import com.chaquo.python.PyObject
 
 enum class AppScreen {
     Splash,
@@ -84,15 +82,28 @@ fun MainScreenView(onOpenSettings: () -> Unit) {
     var statusText by remember { mutableStateOf("未確認") }
     var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
 
-    var sampleToggle = false
-    var sampleToggleTxt = ""
+    val py: Python = Python.getInstance()
+    val testModule = py.getModule("test")
+    val inferPicsModule = py.getModule("inferPicture")
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     // 写真選択ランチャー（権限なしでも使えるシステムフォトピッカー）
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         selectedImageUri = uri
-        statusText = if (uri != null) "写真を選択済み: $uri" else "写真選択がキャンセルされました"
+        try {
+            // 以下Bitmap型にしてPythonに画像を渡す処理
+            val imageBytes = selectedImageUri?.let { context.contentResolver.openInputStream(it) }
+                ?.use { inputStream ->
+                inputStream.readBytes()
+            }
+            val resultInferredImg: String = inferPicsModule.callAttr("inferPicture", imageBytes).toString()
+            statusText = if (uri != null) "写真を選択済み: $uri\n $resultInferredImg" else "写真選択がキャンセルされました"
+        } catch (e: PyException) {
+            statusText = if (e.message != null) "[PYTHON ERROR]: " + e.message.toString() else "sorry"
+        }
+
     }
 
     // 位置情報＋写真権限のまとめてリクエスト
@@ -159,17 +170,15 @@ fun MainScreenView(onOpenSettings: () -> Unit) {
 
         Text("状態: $statusText", style = MaterialTheme.typography.bodyMedium)
 
-        Spacer(modifier = Modifier.weight(1f))
-
         Column() {
             Button( {
-                val py: Python = Python.getInstance()
-                val module: PyObject = py.getModule("test")
-                statusText = module.callAttr("PyHello").toString()
-            }, modifier = Modifier.fillMaxWidth() ) {
-                Text("Python を動かす魔法のボタン")
+                statusText = testModule.callAttr("PyHello").toString() // function name
+            },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = true
+            ) {
+                Text("Python を動かす魔法のボタン(おやすみ中)")
             }
-            Text(statusText)
         }
 
     }
@@ -219,7 +228,8 @@ fun SettingsScreenView(onBack: () -> Unit) {
 
 
 // 以下は参考にしたサイトの動作テストの項にあったJavaのコードをIDEの機能でKotlinに変換したもの
-// https://zenn.dev/hajime9109/articles/f8703bc4c98258
+// Referenced: https://zenn.dev/hajime9109/articles/f8703bc4c98258
+/*
 private class GetPythonText : View.OnClickListener {
     override fun onClick(view: View?) {
         val py: Python = Python.getInstance()
@@ -228,13 +238,13 @@ private class GetPythonText : View.OnClickListener {
         Log.d("python", pyText)
 
         //クラスはPyObjectで受け取る
-/*        val pyclass: PyObject = module.callAttr("SampleClass")
+        val pyclass: PyObject = module.callAttr("SampleClass")
         var pyVal = pyclass.callAttr("get_val").toInt()
-        Log.d("python", pyVal.toString())*/
+        Log.d("python", pyVal.toString())
 
         //setメソッドでメンバ書き換え
-/*        pyclass.callAttr("set_val", 100)
+        pyclass.callAttr("set_val", 100)
         pyVal = pyclass.callAttr("get_val").toInt()
-        Log.d("python", pyVal.toString())*/
+        Log.d("python", pyVal.toString())
     }
-}
+}*/
