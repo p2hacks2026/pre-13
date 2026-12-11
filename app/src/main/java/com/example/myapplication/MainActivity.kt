@@ -1,4 +1,4 @@
-package com.example.myapplication // ← ここは元々書いてあった1行目のままにしてください
+package com.example.myapplication // ← 元のパッケージ名のままにしてください
 
 import android.Manifest
 import android.net.Uri
@@ -10,16 +10,21 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.chaquo.python.PyException
-import kotlinx.coroutines.delay
-
-// for chaquopy
 import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class AppScreen {
     Splash,
@@ -30,6 +35,11 @@ enum class AppScreen {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        if (!Python.isStarted()) {
+            Python.start(AndroidPlatform(this))
+        }
+
         setContent {
             MaterialTheme {
                 HackathonApp()
@@ -41,9 +51,25 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun HackathonApp() {
     var currentScreen by remember { mutableStateOf(AppScreen.Splash) }
+    val context = LocalContext.current
 
-    // 起動時にロゴを1.2秒表示してメイン画面へ
+    // PhotoMatcherBridge をバックグラウンドで初期化（画面フリーズ防止）
+    var photoMatcherBridge by remember { mutableStateOf<PhotoMatcherBridge?>(null) }
+    var bridgeInitError by remember { mutableStateOf<String?>(null) }
+
     LaunchedEffect(Unit) {
+        launch(Dispatchers.IO) {
+            try {
+                val bridge = PhotoMatcherBridge(context)
+                withContext(Dispatchers.Main) {
+                    photoMatcherBridge = bridge
+                }
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) {
+                    bridgeInitError = e.message ?: "初期化エラー"
+                }
+            }
+        }
         delay(1200)
         currentScreen = AppScreen.Main
     }
@@ -51,6 +77,8 @@ fun HackathonApp() {
     when (currentScreen) {
         AppScreen.Splash -> SplashScreenView()
         AppScreen.Main -> MainScreenView(
+            photoMatcherBridge = photoMatcherBridge,
+            bridgeInitError = bridgeInitError,
             onOpenSettings = { currentScreen = AppScreen.Settings }
         )
         AppScreen.Settings -> SettingsScreenView(
@@ -66,7 +94,6 @@ fun SplashScreenView() {
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            // 自前ロゴ画像を使う場合は Image(painter = painterResource(R.drawable.logo), ...) に置き換え
             Text(
                 text = "APP LOGO",
                 style = MaterialTheme.typography.headlineLarge
@@ -78,35 +105,106 @@ fun SplashScreenView() {
 }
 
 @Composable
-fun MainScreenView(onOpenSettings: () -> Unit) {
-    var statusText by remember { mutableStateOf("未確認") }
-    var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
+fun MainScreenView(
+    photoMatcherBridge: PhotoMatcherBridge?,
+    bridgeInitError: String?,
+    onOpenSettings: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val referenceId = "target_ref_01"
 
-    val py: Python = Python.getInstance()
-    val testModule = py.getModule("test")
-    val inferPicsModule = py.getModule("inferPicture")
-    val context = androidx.compose.ui.platform.LocalContext.current
+    var statusText by remember { mutableStateOf("基準画像を選んでください") }
+    var referenceUri by remember { mutableStateOf<Uri?>(null) }
+    var candidateUri by remember { mutableStateOf<Uri?>(null) }
+    var matchResult by remember { mutableStateOf<MatchSummary?>(null) }
+    var isProcessing by remember { mutableStateOf(false) }
 
-    // 写真選択ランチャー（権限なしでも使えるシステムフォトピッカー）
-    val photoPickerLauncher = rememberLauncherForActivityResult(
+    val isEngineReady = photoMatcherBridge != null && !isProcessing
+
+    // ① 基準画像（お手本）の選択ランチャー
+    val referencePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
-        selectedImageUri = uri
-        try {
-            // 以下Bitmap型にしてPythonに画像を渡す処理
-            val imageBytes = selectedImageUri?.let { context.contentResolver.openInputStream(it) }
-                ?.use { inputStream ->
-                inputStream.readBytes()
-            }
-            val resultInferredImg: String = inferPicsModule.callAttr("inferPicture", imageBytes).toString()
-            statusText = if (uri != null) "写真を選択済み: $uri\n $resultInferredImg" else "写真選択がキャンセルされました"
-        } catch (e: PyException) {
-            statusText = if (e.message != null) "[PYTHON ERROR]: " + e.message.toString() else "sorry"
+        if (uri == null) {
+            statusText = "基準画像の選択がキャンセルされました"
+            return@rememberLauncherForActivityResult
+        }
+        referenceUri = uri
+        matchResult = null
+
+        if (photoMatcherBridge == null) {
+            statusText = "画像エンジン準備中です。少し待ってから再度お試しください。"
+            return@rememberLauncherForActivityResult
         }
 
+        isProcessing = true
+        statusText = "基準画像を登録中..."
+        scope.launch(Dispatchers.IO) {
+            try {
+                photoMatcherBridge.registerReference(referenceId, uri, context)
+                withContext(Dispatchers.Main) {
+                    statusText = "基準画像を登録しました。次に候補画像を選んでください。"
+                }
+            } catch (e: PyException) {
+                withContext(Dispatchers.Main) {
+                    statusText = "基準画像の登録エラー: ${e.message}"
+                }
+            } finally {
+                withContext(Dispatchers.Main) {
+                    isProcessing = false
+                }
+            }
+        }
     }
 
-    // 位置情報＋写真権限のまとめてリクエスト
+    // ② 候補画像（比較したい写真）の選択ランチャー
+    val candidatePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri == null) {
+            statusText = "候補画像の選択がキャンセルされました"
+            return@rememberLauncherForActivityResult
+        }
+        candidateUri = uri
+
+        if (referenceUri == null) {
+            statusText = "先に「① 基準画像を選ぶ」からお手本写真を登録してください。"
+            return@rememberLauncherForActivityResult
+        }
+
+        val bridge = photoMatcherBridge // Variable is same as 'photoMatcherBridge' and can be inlined
+        if (bridge == null) {
+            statusText = "画像エンジン準備中です。少し待ってから再度お試しください。"
+            return@rememberLauncherForActivityResult
+        }
+
+        isProcessing = true
+        statusText = "画像を比較中..."
+        scope.launch(Dispatchers.IO) {
+            try {
+                val summary = bridge.compareSingleImage(
+                    referenceId = referenceId,
+                    candidateUri = uri,
+                    context = context
+                )
+                withContext(Dispatchers.Main) {
+                    matchResult = summary
+                    statusText = "比較完了: ${summary?.status ?: "結果なし"}"
+                }
+            } catch (e: PyException) {
+                withContext(Dispatchers.Main) {
+                    statusText = "比較エラー: ${e.message}"
+                }
+            } finally {
+                withContext(Dispatchers.Main) {
+                    isProcessing = false
+                }
+            }
+        }
+    }
+
+    // 位置情報＋写真権限のリクエスト
     val permissionsToRequest = remember {
         buildList {
             add(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -136,6 +234,7 @@ fun MainScreenView(onOpenSettings: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -150,37 +249,76 @@ fun MainScreenView(onOpenSettings: () -> Unit) {
             }
         }
 
+        if (bridgeInitError != null) {
+            Text(
+                text = "エンジン初期化エラー: $bridgeInitError",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall
+            )
+        } else if (photoMatcherBridge == null) {
+            Text(
+                text = "画像エンジン準備中...",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
+        // ① 基準画像選択ボタン
+        Button(
+            onClick = {
+                referencePickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            enabled = isEngineReady,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("① 基準画像（お手本）を選ぶ")
+        }
+        Text(
+            text = "基準画像: ${referenceUri?.lastPathSegment ?: "未選択"}",
+            style = MaterialTheme.typography.bodySmall
+        )
+
+        // ② 候補画像選択ボタン
+        Button(
+            onClick = {
+                candidatePickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            enabled = isEngineReady && referenceUri != null,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("② 候補画像（比較したい写真）を選ぶ")
+        }
+        Text(
+            text = "候補画像: ${candidateUri?.lastPathSegment ?: "未選択"}",
+            style = MaterialTheme.typography.bodySmall
+        )
+
+        // 判定結果カード
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text("判定: ${matchResult?.status ?: "-"}")
+                Text("総合スコア: ${matchResult?.finalScore?.let { "%.3f".format(it) } ?: "-"}")
+                Text("場所スコア: ${matchResult?.placeScore?.let { "%.3f".format(it) } ?: "-"}")
+                Text("構図スコア: ${matchResult?.compositionScore?.let { "%.3f".format(it) } ?: "-"}")
+            }
+        }
+
+        Text("状態: $statusText", style = MaterialTheme.typography.bodyMedium)
+
+        HorizontalDivider()
+
         Button(
             onClick = { permissionLauncher.launch(permissionsToRequest) },
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("位置情報と写真の権限を要求")
         }
-
-        Button(
-            onClick = {
-                photoPickerLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("アップロードする写真を選ぶ")
-        }
-
-        Text("状態: $statusText", style = MaterialTheme.typography.bodyMedium)
-
-        Column() {
-            Button( {
-                statusText = testModule.callAttr("PyHello").toString() // function name
-            },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = true
-            ) {
-                Text("Python を動かす魔法のボタン(おやすみ中)")
-            }
-        }
-
     }
 }
 
@@ -225,26 +363,3 @@ fun SettingsScreenView(onBack: () -> Unit) {
         }
     }
 }
-
-
-// 以下は参考にしたサイトの動作テストの項にあったJavaのコードをIDEの機能でKotlinに変換したもの
-// Referenced: https://zenn.dev/hajime9109/articles/f8703bc4c98258
-/*
-private class GetPythonText : View.OnClickListener {
-    override fun onClick(view: View?) {
-        val py: Python = Python.getInstance()
-        val module: PyObject = py.getModule("test")
-        val pyText = module.callAttr("PyHello").toString()
-        Log.d("python", pyText)
-
-        //クラスはPyObjectで受け取る
-        val pyclass: PyObject = module.callAttr("SampleClass")
-        var pyVal = pyclass.callAttr("get_val").toInt()
-        Log.d("python", pyVal.toString())
-
-        //setメソッドでメンバ書き換え
-        pyclass.callAttr("set_val", 100)
-        pyVal = pyclass.callAttr("get_val").toInt()
-        Log.d("python", pyVal.toString())
-    }
-}*/
