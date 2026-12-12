@@ -10,15 +10,16 @@ class PhotoMatcherBridge(context: Context) {
 
     private val py: Python = Python.getInstance()
     private val service: PyObject
+    private val parentDirectoryName: String = "photo_matcher-20261212T062949Z-1-001.photo_matcher"
 
     init {
         // 1. 特徴量(.npz)の保存先としてアプリ専用ディレクトリを指定
         val storeDir = File(context.filesDir, "photo_matcher_store").apply { mkdirs() }
-        val storageModule = py.getModule("photo_matcher_stage4_5.photo_matcher.storage.reference_feature_store")
+        val storageModule = py.getModule("$parentDirectoryName.photo_matcher.storage.reference_feature_store")
         val store = storageModule.callAttr("ReferenceFeatureStore", storeDir.absolutePath)
 
         // 2. PhotoMatchService を初期化
-        val serviceModule = py.getModule("photo_matcher_stage4_5.photo_matcher.services.photo_match_service")
+        val serviceModule = py.getModule("$parentDirectoryName.photo_matcher.services.photo_match_service")
         service = serviceModule.callAttr("PhotoMatchService", store)
     }
 

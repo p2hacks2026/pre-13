@@ -31,7 +31,8 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.MyApplication">
+        android:theme="@style/Theme.MyApplication"
+        android:name="com.chaquo.python.android.PyApplication"> <!-- chaquopy を利用するための記述 -->
         <!-- application タグの中に追加 -->
         <provider
             android:name="androidx.core.content.FileProvider"

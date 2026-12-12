@@ -1,6 +1,9 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+
+    // chaquopy を利用するための記述
+    id("com.chaquo.python")
 }
 
 android {
@@ -46,6 +49,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.firebase.crashlytics.buildtools)
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
@@ -59,4 +63,33 @@ dependencies {
         implementation("org.osmdroid:osmdroid-android:6.1.20")
         implementation("com.google.android.gms:play-services-location:21.4.0")
         implementation("io.coil-kt:coil-compose:2.7.0")
+}
+
+
+// chaquopy を利用するための記述
+android {
+    flavorDimensions += "pyVersion"
+    defaultConfig {
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += listOf("armeabi-v7a", "x86")
+        }
+    }
+    productFlavors {
+        create("py310") { dimension = "pyVersion" }
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.10"
+        buildPython("src/main/.venv/Scripts/python.exe")
+        pip {
+            install("numpy")
+            install("opencv-python-headless")
+        }
+    }
+    productFlavors {
+        getByName("py310") { version = "3.10" }
+    }
 }

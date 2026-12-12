@@ -4,6 +4,7 @@ package com.example.myapplication // ← ここは元々書いてあった1行�
 // 機能: 必要なライブラリのインポート
 // ==========================================
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -71,6 +72,14 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.chaquo.python.PyException
+import com.google.firebase.crashlytics.buildtools.reloc.org.apache.commons.io.output.ByteArrayOutputStream
+import androidx.core.net.toUri
+import androidx.compose.ui.graphics.ImageBitmap
+
 
 // ==========================================
 // 機能: アプリ全体の画面一覧定義
@@ -116,8 +125,25 @@ private fun createCameraImageUri(context: Context): Uri {
 @Composable
 fun HackathonApp() {
     var currentScreen by remember { mutableStateOf(AppScreen.Splash) }
+    val context = LocalContext.current
+
+    // PhotoMatcherBridge をバックグラウンドで初期化（画面フリーズ防止）
+    var photoMatcherBridge by remember { mutableStateOf<PhotoMatcherBridge?>(null) }
+    var bridgeInitError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
+        launch(Dispatchers.IO) {
+            try {
+                val bridge = PhotoMatcherBridge(context)
+                withContext(Dispatchers.Main) {
+                    photoMatcherBridge = bridge
+                }
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) {
+                    bridgeInitError = e.message ?: "初期化エラー"
+                }
+            }
+        }
         delay(2400)
         currentScreen = AppScreen.Main
     }
@@ -126,13 +152,17 @@ fun HackathonApp() {
         AppScreen.Splash -> SplashScreenView()
         AppScreen.Main -> MainScreenView(
             onOpenSettings = { currentScreen = AppScreen.Settings },
-            onOpenMap = { currentScreen = AppScreen.Map }
+            onOpenMap = { currentScreen = AppScreen.Map },
+            photoMatcherBridge = photoMatcherBridge,
+            bridgeInitError = bridgeInitError
         )
         AppScreen.Settings -> SettingsScreenView(
             onBack = { currentScreen = AppScreen.Main }
         )
         AppScreen.Map -> CurrentLocationMapView(
-            onBack = { currentScreen = AppScreen.Main }
+            onBack = {
+                currentScreen = AppScreen.Main
+            }
         )
     }
 }
@@ -265,9 +295,17 @@ private data class PhotoCardItem(
 // ==========================================
 // 機能: メイン画面 (MainScreenView)
 // ==========================================
+@SuppressLint("CoroutineCreationDuringComposition", "UseKtx")
 @Composable
-fun MainScreenView(onOpenSettings: () -> Unit, onOpenMap: () -> Unit) {
+fun MainScreenView(
+        onOpenMap: () -> Unit,
+        photoMatcherBridge: PhotoMatcherBridge?,
+        bridgeInitError: String?,
+        onOpenSettings: () -> Unit
+    ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     // タップして拡大プレビュー中の写真（null なら非表示）
     var previewPhoto by remember { mutableStateOf<PhotoCardItem?>(null) }
     val prefs = remember {
@@ -291,6 +329,54 @@ fun MainScreenView(onOpenSettings: () -> Unit, onOpenMap: () -> Unit) {
 
     var progressPercent by remember { mutableIntStateOf(100) }
     var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
+    val registeredReferenceIds = remember { mutableSetOf<String>() }
+    var isProcessing by remember { mutableStateOf(false) }
+
+    // ② 候補画像（比較したい写真）の選択ランチャー
+/*    val candidatePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri == null) {
+            "候補画像の選択がキャンセルされました"
+            return@rememberLauncherForActivityResult
+        }
+        candidateUri = uri
+
+        if (referenceUri == null) {
+            "先に「① 基準画像を選ぶ」からお手本写真を登録してください。"
+            return@rememberLauncherForActivityResult
+        }
+
+        val bridge = photoMatcherBridge // Variable is same as 'photoMatcherBridge' and can be inlined
+        if (bridge == null) {
+            "画像エンジン準備中です。少し待ってから再度お試しください。"
+            return@rememberLauncherForActivityResult
+        }
+
+        var isProcessing: Boolean = true
+        "画像を比較中..."
+        scope.launch(Dispatchers.IO) {
+            try {
+                val summary = bridge.compareSingleImage(
+                    referenceId = referenceId,
+                    candidateUri = uri,
+                    context = context
+                )
+                withContext(Dispatchers.Main) {
+                    matchResult = summary
+                    "比較完了: ${summary?.status ?: "結果なし"}"
+                }
+            } catch (e: PyException) {
+                withContext(Dispatchers.Main) {
+                    "比較エラー: ${e.message}"
+                }
+            } finally {
+                withContext(Dispatchers.Main) {
+                    isProcessing = false
+                }
+            }
+        }
+    }*/
 
     val photoItems = remember {
         listOf(
@@ -305,13 +391,40 @@ fun MainScreenView(onOpenSettings: () -> Unit, onOpenMap: () -> Unit) {
             PhotoCardItem(R.drawable.unkonw, "？？？", "盛者必衰は未来大でも健在か","今は使われてないのかな？\n少なくとも人通りは少ないみたい")
         )
     }
+    // 全カードの縮小済み ImageBitmap を保持するキャッシュ（再デコードを防止）
+    val thumbnailCache = remember { mutableStateMapOf<Int, ImageBitmap>() }
+    // バックグラウンドで一度だけ縮小デコードしてキャッシュに格納
+    LaunchedEffect(photoItems) {
+        withContext(Dispatchers.IO) {
+            photoItems.forEach { item ->
+                if (item.resId !in thumbnailCache) {
+                    val bitmap = decodeResizedBitmap(
+                        context = context,
+                        resId = item.resId,
+                        maxWidth = 600,
+                        maxHeight = 450
+                    )
+                    if (bitmap != null) {
+                        val imageBitmap = bitmap.asImageBitmap()
+                        withContext(Dispatchers.Main) {
+                            thumbnailCache[item.resId] = imageBitmap
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     val pagerState = rememberPagerState(
         initialPage = 0,
         pageCount = { photoItems.size }
     )
 
-    val currentPhoto = photoItems[pagerState.settledPage.coerceIn(0, photoItems.lastIndex)]
+    val currentPhoto by remember(photoItems) {
+        derivedStateOf {
+            photoItems[pagerState.settledPage.coerceIn(0, photoItems.lastIndex)]
+        }
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -319,6 +432,26 @@ fun MainScreenView(onOpenSettings: () -> Unit, onOpenMap: () -> Unit) {
         if (uri != null) {
             selectedImageUri = uri
         }
+    }
+
+    // 撮影完了後に実行する処理を保持
+    var onPhotoCaptured by remember { mutableStateOf<((Uri) -> Unit)?>(null) }
+
+    // 機能: 標準カメラアプリを起動してフル解像度の写真を保存するランチャー
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success: Boolean ->
+        var pendingCameraUri = null
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+
+        if (success && uri != null) {
+            selectedImageUri = uri as Uri?
+            onPhotoCaptured?.invoke(uri)
+        } else {
+            println("写真撮影がキャンセルされました")
+        }
+        onPhotoCaptured = null
     }
 
     val permissionsToRequest = remember {
@@ -340,7 +473,7 @@ fun MainScreenView(onOpenSettings: () -> Unit, onOpenMap: () -> Unit) {
     // 撮影中の一時保存 Uri を保持
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
-    // 機能: 標準カメラアプリを起動してフル解像度の写真を保存するランチャー
+/*    // 機能: 標準カメラアプリを起動してフル解像度の写真を保存するランチャー
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success: Boolean ->
@@ -350,7 +483,7 @@ fun MainScreenView(onOpenSettings: () -> Unit, onOpenMap: () -> Unit) {
             // 必要に応じてここで進捗率を増やすなどの処理を追加可能
         }
         pendingCameraUri = null
-    }
+    }*/
 
     // カメラ起動用の共通処理
     val launchCamera = {
@@ -395,9 +528,11 @@ fun MainScreenView(onOpenSettings: () -> Unit, onOpenMap: () -> Unit) {
             )
 
             // 機能: 横スクロール写真カルーセル（表示用に画素数を落として読み込み）
+            // 基準画像（お手本）を選択する箇所
+            // 機能: 横スクロール写真カルーセル（キャッシュ済みの ImageBitmap のみを描画）
             HorizontalPager(
                 state = pagerState,
-                beyondViewportPageCount = 1,
+                beyondViewportPageCount = 2,
                 key = { page -> photoItems[page].resId },
                 contentPadding = PaddingValues(horizontal = 56.dp),
                 pageSpacing = 18.dp,
@@ -406,9 +541,7 @@ fun MainScreenView(onOpenSettings: () -> Unit, onOpenMap: () -> Unit) {
                     .height(250.dp)
             ) { page ->
                 val item = photoItems[page]
-                val smallBitmap = remember(item.resId) {
-                    decodeResizedBitmap(context, item.resId, maxWidth = 800, maxHeight = 600)
-                }
+                val cachedImage = thumbnailCache[item.resId]
 
                 Card(
                     shape = RoundedCornerShape(24.dp),
@@ -421,20 +554,27 @@ fun MainScreenView(onOpenSettings: () -> Unit, onOpenMap: () -> Unit) {
                         }
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        if (smallBitmap != null) {
+                        if (cachedImage != null) {
                             Image(
-                                bitmap = smallBitmap.asImageBitmap(),
+                                bitmap = cachedImage,
                                 contentDescription = "${item.title}：${item.caption}",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
-                            Image(
-                                painter = painterResource(id = item.resId),
-                                contentDescription = "${item.title}：${item.caption}",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                            // 非同期読み込み完了までの軽量プレースホルダー（元画像は読み込まない）
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color(0xFFEAEAEA)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    color = BrandGold,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
                         }
 
                         Column(
@@ -458,15 +598,7 @@ fun MainScreenView(onOpenSettings: () -> Unit, onOpenMap: () -> Unit) {
                                 maxLines = 1
                             )
                         }
-                        // 機能: タップした画像を元の解像度で表示するプレビューダイアログ
-                        previewPhoto?.let { photo ->
-                            PhotoPreviewDialog(
-                                photo = photo,
-                                onDismiss = { previewPhoto = null }
-                            )
-                        }
                     }
-
                 }
             }
 
@@ -488,16 +620,71 @@ fun MainScreenView(onOpenSettings: () -> Unit, onOpenMap: () -> Unit) {
                 )
             },
             onFindClick = {
-                // 「みつける」押下時: カメラ権限を確認してカメラを起動
-                val hasCameraPermission = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.CAMERA
-                ) == PackageManager.PERMISSION_GRANTED
+                when {
+                    photoMatcherBridge == null -> {
+                        println("画像エンジン準備中です。少し待ってから再度お試しください。")
+                    }
+                    isProcessing -> {
+                        // 比較処理中の多重起動を防止
+                    }
+                    else -> {
+                        val targetPhoto = currentPhoto
 
-                if (hasCameraPermission) {
-                    launchCamera()
-                } else {
-                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        // 撮影完了後に実行する「Uri を使った基準画像登録 → 比較判定」処理
+                        onPhotoCaptured = { capturedUri ->
+                            isProcessing = true
+                            println("画像を比較中...")
+                            scope.launch(Dispatchers.IO) {
+                                try {
+                                    // 1. カルーセル選択中の画像を Uri 化して基準画像として登録（未登録時のみ）
+                                    val referenceId = context.resources.getResourceEntryName(targetPhoto.resId)
+                                    if (referenceId !in registeredReferenceIds) {
+                                        val referenceUri = "android.resource://${context.packageName}/${targetPhoto.resId}".toUri()
+                                        photoMatcherBridge.registerReferenceByUri(
+                                            referenceId = referenceId,
+                                            imageUri = referenceUri,
+                                            context = context
+                                        )
+                                        registeredReferenceIds.add(referenceId)
+                                    }
+
+                                    // 2. 撮影した画像の Uri をそのまま渡して比較判定
+                                    val summary = photoMatcherBridge.compareSingleImage(
+                                        referenceId = referenceId,
+                                        candidateUri = capturedUri,
+                                        context = context
+                                    )
+                                    withContext(Dispatchers.Main) {
+                                        println("比較完了: ${summary?.status ?: "結果なし"}")
+                                    }
+                                } catch (e: PyException) {
+                                    withContext(Dispatchers.Main) {
+                                        println("比較エラー: ${e.message}")
+                                    }
+                                } catch (e: Exception) {
+                                    withContext(Dispatchers.Main) {
+                                        println("画像読み込みエラー: ${e.message}")
+                                    }
+                                } finally {
+                                    withContext(Dispatchers.Main) {
+                                        isProcessing = false
+                                    }
+                                }
+                            }
+                        }
+
+                        // 「みつける」押下時: カメラ権限を確認してカメラを起動
+                        val hasCameraPermission = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.CAMERA
+                        ) == PackageManager.PERMISSION_GRANTED
+
+                        if (hasCameraPermission) {
+                            launchCamera()
+                        } else {
+                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                    }
                 }
             },
             onSearchClick = {
@@ -666,6 +853,19 @@ fun CurrentLocationMapView(onBack: () -> Unit) {
     var statusLabel by remember { mutableStateOf("現在地を取得中...") }
 
     LaunchedEffect(Unit) {
+        launch(Dispatchers.IO) {
+/*            try {
+                val bridge = PhotoMatcherBridge(context)
+                withContext(Dispatchers.Main) {
+                    photoMatcherBridge = bridge
+                }
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) {
+                    bridgeInitError = e.message ?: "初期化エラー"
+                }
+            }*/
+        }
+
         Configuration.getInstance().apply {
             userAgentValue = "P2HacksApp/1.0 (com.example.myapplication)"
             osmdroidBasePath = context.cacheDir.resolve("osmdroid")
@@ -1019,5 +1219,16 @@ fun SettingsScreenView(onBack: () -> Unit) {
         ) {
             Text("メイン画面に戻る")
         }
+    }
+}
+
+
+fun Bitmap.toByteArray(
+    format: Bitmap.CompressFormat = Bitmap.CompressFormat.PNG,
+    quality: Int = 100
+): ByteArray {
+    return ByteArrayOutputStream().use { stream ->
+        this.compress(format, quality, stream)
+        stream.toByteArray()
     }
 }
