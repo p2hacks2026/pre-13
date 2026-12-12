@@ -79,6 +79,8 @@ import com.chaquo.python.PyException
 import com.google.firebase.crashlytics.buildtools.reloc.org.apache.commons.io.output.ByteArrayOutputStream
 import androidx.core.net.toUri
 import androidx.compose.ui.graphics.ImageBitmap
+import android.widget.Toast
+import androidx.compose.runtime.saveable.rememberSaveable
 
 
 // ==========================================
@@ -437,22 +439,149 @@ fun MainScreenView(
     // 撮影完了後に実行する処理を保持
     var onPhotoCaptured by remember { mutableStateOf<((Uri) -> Unit)?>(null) }
 
+    // ここから
+
+    // 最新の Bridge 状態とエラーをカメラ復帰後にも参照できるようにする
+    val latestBridge by rememberUpdatedState(photoMatcherBridge)
+    val latestBridgeInitError by rememberUpdatedState(bridgeInitError)
+
+    // 撮影中の一時保存 Uri と対象写真の resId（カメラ遷移中に Activity が再生成されても消えないよう rememberSaveable を使用）
+    var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingTargetResId by rememberSaveable { mutableStateOf<Int?>(null) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+
     // 機能: 標準カメラアプリを起動してフル解像度の写真を保存するランチャー
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success: Boolean ->
-        var pendingCameraUri = null
+        val uriString = pendingCameraUriString
+        val targetResId = pendingTargetResId ?: currentPhoto.resId
+        pendingCameraUriString = null
+        pendingTargetResId = null
+
+        val uri = uriString?.toUri()
+        if (!success || uri == null) {
+            statusMessage = "写真撮影がキャンセルされました"
+            println(statusMessage)
+            return@rememberLauncherForActivityResult
+        }
+
+        selectedImageUri = uri
+        isProcessing = true
+        statusMessage = "画像を比較中..."
+        println("撮影完了: $uri")
+
+        scope.launch(Dispatchers.IO) {
+            try {
+                // Python エンジンがまだ初期化中であれば最大 15 秒待機する
+                var waitedMs = 0L
+                while (latestBridge == null && latestBridgeInitError == null && waitedMs < 15_000L) {
+                    delay(200)
+                    waitedMs += 200
+                }
+
+                val bridge = latestBridge
+                if (bridge == null) {
+                    val err = latestBridgeInitError ?: "画像エンジンの初期化がタイムアウトしました"
+                    withContext(Dispatchers.Main) {
+                        statusMessage = "初期化エラー: $err"
+                        Toast.makeText(context, statusMessage, Toast.LENGTH_LONG).show()
+                    }
+                    return@launch
+                }
+
+                // 1. カルーセル選択中の画像を Uri 化して基準画像として登録（未登録時のみ）
+                val referenceId = context.resources.getResourceEntryName(targetResId)
+                if (referenceId !in registeredReferenceIds) {
+                    val referenceUri = "android.resource://${context.packageName}/$targetResId".toUri()
+                    bridge.registerReferenceByUri(
+                        referenceId = referenceId,
+                        imageUri = referenceUri,
+                        context = context
+                    )
+                    withContext(Dispatchers.Main) {
+                        registeredReferenceIds.add(referenceId)
+                    }
+                }
+
+                // 2. 撮影した画像の Uri を比較画像として登録・判定
+                val summary = bridge.compareSingleImage(
+                    referenceId = referenceId,
+                    candidateUri = uri,
+                    context = context
+                )
+                withContext(Dispatchers.Main) {
+                    statusMessage = "比較完了: ${summary?.status ?: "結果なし"}"
+                    println(statusMessage)
+                    Toast.makeText(context, statusMessage, Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: PyException) {
+                withContext(Dispatchers.Main) {
+                    statusMessage = "比較エラー: ${e.message}"
+                    println(statusMessage)
+                    Toast.makeText(context, statusMessage, Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    statusMessage = "画像処理エラー: ${e.message}"
+                    println(statusMessage)
+                    Toast.makeText(context, statusMessage, Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                withContext(Dispatchers.Main) {
+                    isProcessing = false
+                }
+            }
+        }
+    }
+
+    // カメラ起動用の共通処理
+    val launchCamera = {
+        try {
+            val uri = createCameraImageUri(context)
+            pendingCameraUriString = uri.toString()
+            pendingTargetResId = currentPhoto.resId
+            takePictureLauncher.launch(uri)
+        } catch (e: Exception) {
+            statusMessage = "カメラ起動エラー: ${e.message}"
+            println(statusMessage)
+            Toast.makeText(context, statusMessage, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // 機能: カメラ権限リクエストランチャー
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted: Boolean ->
+        if (granted) {
+            launchCamera()
+        } else {
+            statusMessage = "カメラ権限が許可されていません（設定から許可してください）"
+            Toast.makeText(context, statusMessage, Toast.LENGTH_LONG).show()
+        }
+    }
+
+
+    // ここまで
+
+    // 撮影中の一時保存 Uri を保持
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+
+/*    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success: Boolean ->
         val uri = pendingCameraUri
         pendingCameraUri = null
 
         if (success && uri != null) {
-            selectedImageUri = uri as Uri?
+            selectedImageUri = uri
             onPhotoCaptured?.invoke(uri)
         } else {
             println("写真撮影がキャンセルされました")
+            println(bridgeInitError)
         }
         onPhotoCaptured = null
-    }
+    }*/
 
     val permissionsToRequest = remember {
         buildList {
@@ -470,9 +599,6 @@ fun MainScreenView(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { _ -> }
 
-    // 撮影中の一時保存 Uri を保持
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
-
 /*    // 機能: 標準カメラアプリを起動してフル解像度の写真を保存するランチャー
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
@@ -486,20 +612,20 @@ fun MainScreenView(
     }*/
 
     // カメラ起動用の共通処理
-    val launchCamera = {
+/*    val launchCamera = {
         val uri = createCameraImageUri(context)
         pendingCameraUri = uri
         takePictureLauncher.launch(uri)
-    }
+    }*/
 
     // 機能: カメラ権限リクエストランチャー
-    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+    /*val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted: Boolean ->
         if (granted) {
             launchCamera()
         }
-    }
+    }*/
 
     Box(
         modifier = Modifier
@@ -621,58 +747,10 @@ fun MainScreenView(
             },
             onFindClick = {
                 when {
-                    photoMatcherBridge == null -> {
-                        println("画像エンジン準備中です。少し待ってから再度お試しください。")
-                    }
                     isProcessing -> {
-                        // 比較処理中の多重起動を防止
+                        Toast.makeText(context, "画像を比較中です。少しお待ちください。", Toast.LENGTH_SHORT).show()
                     }
                     else -> {
-                        val targetPhoto = currentPhoto
-
-                        // 撮影完了後に実行する「Uri を使った基準画像登録 → 比較判定」処理
-                        onPhotoCaptured = { capturedUri ->
-                            isProcessing = true
-                            println("画像を比較中...")
-                            scope.launch(Dispatchers.IO) {
-                                try {
-                                    // 1. カルーセル選択中の画像を Uri 化して基準画像として登録（未登録時のみ）
-                                    val referenceId = context.resources.getResourceEntryName(targetPhoto.resId)
-                                    if (referenceId !in registeredReferenceIds) {
-                                        val referenceUri = "android.resource://${context.packageName}/${targetPhoto.resId}".toUri()
-                                        photoMatcherBridge.registerReferenceByUri(
-                                            referenceId = referenceId,
-                                            imageUri = referenceUri,
-                                            context = context
-                                        )
-                                        registeredReferenceIds.add(referenceId)
-                                    }
-
-                                    // 2. 撮影した画像の Uri をそのまま渡して比較判定
-                                    val summary = photoMatcherBridge.compareSingleImage(
-                                        referenceId = referenceId,
-                                        candidateUri = capturedUri,
-                                        context = context
-                                    )
-                                    withContext(Dispatchers.Main) {
-                                        println("比較完了: ${summary?.status ?: "結果なし"}")
-                                    }
-                                } catch (e: PyException) {
-                                    withContext(Dispatchers.Main) {
-                                        println("比較エラー: ${e.message}")
-                                    }
-                                } catch (e: Exception) {
-                                    withContext(Dispatchers.Main) {
-                                        println("画像読み込みエラー: ${e.message}")
-                                    }
-                                } finally {
-                                    withContext(Dispatchers.Main) {
-                                        isProcessing = false
-                                    }
-                                }
-                            }
-                        }
-
                         // 「みつける」押下時: カメラ権限を確認してカメラを起動
                         val hasCameraPermission = ContextCompat.checkSelfPermission(
                             context,
@@ -725,7 +803,10 @@ private fun decodeResizedBitmap(
         sampleSize *= 2
     }
 
-    val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.RGB_565 // メモリ使用量とGPU転送負荷が約半分になるらしい
+    }
     return BitmapFactory.decodeResource(context.resources, resId, options)
 }
 
