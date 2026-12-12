@@ -71,7 +71,13 @@ TRAVELは単に「旅」という意味があるが、TRIPは特定の目的や�
 
 ## スクリーンショット(任意)
 
-ここにはスクリーンショットを貼ります。そのままでもよいですし、画像を編集しておしゃれにしてもよいです(全くの捏造というのはしないでください)。GitHubのエディタに画像をドロップ&ドロップすると張り付きます。
+<img width="119.8" height="253.9" alt="Screenshot_20261212_225322" src="https://github.com/user-attachments/assets/b1104b12-5c33-4bc0-891d-2dbfda796b7f" />
+<img width="119.8" height="253.9" alt="Screenshot_20261212_225334" src="https://github.com/user-attachments/assets/a4b5da92-a331-4e54-8457-d5ec102fe9c9" />
+<img width="119.8" height="253.9" alt="Screenshot_20261212_225348" src="https://github.com/user-attachments/assets/6e5dd670-e8b3-401f-a0c3-37a6f24341a1" />
+<img width="119.8" height="253.9" alt="Screenshot_20261212_225400" src="https://github.com/user-attachments/assets/aa2730f3-77d7-44d7-9e05-e0017e6c6122" />
+
+
+
 
 ## 開発体制
 
